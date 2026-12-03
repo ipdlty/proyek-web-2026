@@ -1,194 +1,206 @@
-# PLAN — Web Perpustakaan & Bebas Pustaka
+# Plan: Modul Bebas Pustaka & Perpustakaan
+
+Stack: PHP Native (PDO) · MySQL 8.4 (InnoDB, utf8mb4) · Laragon · HeidiSQL
+
+---
 
 ## 1. Tujuan
 
-Membangun web untuk dua hal:
+Mahasiswa mengajukan surat bebas pustaka. Petugas perpustakaan memeriksa tanggungan, lalu menyetujui atau menolak. Jika disetujui, sistem menerbitkan nomor surat otomatis.
 
-1. **Perpustakaan**: katalog buku, peminjaman, pengembalian, reservasi, denda.
-2. **Bebas Pustaka**: mahasiswa mengajukan surat bebas pustaka secara online. Sistem mengecek tanggungan secara otomatis, petugas memverifikasi, lalu surat terbit sebagai PDF dengan QR cek keaslian.
+## 2. Scope
 
-Bebas pustaka itu syarat yudisium/wisuda di banyak kampus. Referensi riset: Universitas Andalas (kliring mandiri, panduan update 14 Januari 2026), UGM (bebas pustaka lewat portal, menonaktifkan keanggotaan), Bina Darma, Telkom University, ITS (e-Bebas Pustaka, sosialisasi Juli 2026). Pola umumnya sama: **tidak ada pinjaman + tidak ada denda + karya akhir terunggah**. Aturan ini sudah dijadikan setting di `scheme.sql` supaya bisa diubah per kampus.
+**Masuk (MVP):**
+- Mahasiswa: ajukan permohonan, lihat daftar dan status pengajuan sendiri.
+- Petugas: lihat semua pengajuan, filter status, isi tanggungan dan denda, setujui atau tolak.
+- Nomor surat otomatis saat disetujui.
 
-> Catatan: aturan final harus dicocokkan dengan perpustakaan kampus yang jadi target (misalnya UNIM). Jangan kunci syarat di kode, ambil dari tabel `settings`.
+**Tidak masuk (dulu):**
+- Tabel peminjaman buku dan master mahasiswa (milik modul lain).
+- Cetak PDF surat, notifikasi, upload berkas.
 
-## 2. Aktor & Hak Akses
+**Keterbatasan yang harus disadari:** karena tidak ada tabel peminjaman, `jumlah_tanggungan` dan `total_denda` diisi manual oleh petugas. Nanti, saat modul peminjaman ada, kedua kolom ini bisa dihitung otomatis lewat query. Untuk MVP, cukup manual.
 
-| Role | Bisa apa |
-|---|---|
-| `mahasiswa` | Cari buku, reservasi, lihat pinjaman & denda, unggah karya akhir, ajukan bebas pustaka, unduh surat |
-| `pustakawan` | Kelola koleksi, proses pinjam/kembali, catat pembayaran denda, review karya akhir, verifikasi pengajuan, terbitkan surat |
-| `admin` | Semua hak pustakawan + kelola user, setting aturan, bebaskan denda, lihat audit log |
+## 3. Database
 
-## 3. Fitur
+File: `scheme.sql` (struktur) dan `seed.sql` (data dummy, dijalankan sekali).
 
-### 3.1 MVP (kerjakan dulu, urut)
-1. Auth (login, role, ganti password)
-2. CRUD buku + eksemplar (barcode)
-3. Katalog + pencarian judul/penulis
-4. Peminjaman & pengembalian (scan barcode anggota + barcode buku)
-5. Denda otomatis + pencatatan pembayaran
-6. Unggah karya akhir + review pustakawan
-7. **Pengajuan bebas pustaka** + cek otomatis + verifikasi + terbit PDF
-8. Halaman publik verifikasi surat (`/verifikasi/:token`)
+Tabel tunggal `bebas_pustaka`:
 
-### 3.2 Tahap 2
-- Reservasi buku, perpanjangan pinjam
-- Notifikasi jatuh tempo (email/WhatsApp)
-- Dashboard statistik, laporan Excel/PDF
-- Import anggota & buku dari CSV
-- SSO kampus (kalau ada)
-
-### 3.3 Alur Bebas Pustaka
-
-```
-Mahasiswa klik "Ajukan"
-      │
-      ▼
-fn_clearance_eligibility(member)
-  ├─ ada pinjaman aktif?   → tolak, tampilkan daftar buku
-  ├─ ada denda?            → tolak, tampilkan nominal
-  └─ karya akhir belum disetujui? → arahkan ke unggah
-      │ semua lolos
-      ▼
-status: diajukan ──► pustakawan verifikasi
-      │                   ├─ ditolak (isi reject_reason)
-      │                   ▼
-      │               disetujui
-      ▼
-fn_issue_clearance_letter()
-  ├─ validasi ulang syarat (anti race condition)
-  ├─ buat nomor surat + token QR
-  ├─ status: diterbitkan
-  └─ keanggotaan jadi alumni/nonaktif
-      ▼
-PDF surat bisa diunduh
-```
-
-## 4. Tech Stack (usulan)
-
-Ini usulan, bukan keharusan. Sesuaikan dengan yang kamu kuasai.
-
-| Lapisan | Pilihan | Alasan |
+| Kolom | Tipe | Keterangan |
 |---|---|---|
-| DB | PostgreSQL 15+ | Skema sudah ditulis untuk ini (enum, partial index, trigger) |
-| Backend | Node.js + Express/NestJS **atau** Laravel | Pilih yang paling kamu kuasai |
-| Frontend | React/Next.js + Tailwind | |
-| Auth | JWT/session + bcrypt/argon2 | |
-| PDF | Puppeteer / pdf-lib | Surat + QR |
-| Storage | Local/S3/Supabase Storage | File karya akhir |
-| Deploy | VPS + Nginx, atau Railway/Render | |
+| id | INT UNSIGNED PK AI | |
+| mahasiswa_id | INT UNSIGNED | referensi modul Mahasiswa, tanpa FK |
+| nomor_surat | VARCHAR(50) NULL, UNIQUE | terisi saat disetujui |
+| tanggal_pengajuan | DATE | |
+| jumlah_tanggungan | INT UNSIGNED DEFAULT 0 | buku belum kembali |
+| total_denda | INT UNSIGNED DEFAULT 0 | rupiah |
+| status | ENUM('diajukan','disetujui','ditolak') | default `diajukan` |
+| created_at | TIMESTAMP | otomatis |
 
-## 5. Struktur Database
+## 4. Aturan Bisnis
 
-Detail lengkap ada di `scheme.sql`. Ringkasan:
+1. Satu mahasiswa hanya boleh punya **satu** pengajuan berstatus `diajukan` pada satu waktu.
+2. Disetujui **hanya jika** `jumlah_tanggungan = 0` **dan** `total_denda = 0`.
+3. Jika tidak memenuhi, status menjadi `ditolak`.
+4. Nomor surat hanya dibuat saat status berubah ke `disetujui`, format: `BP/PERPUS/{tahun}/{id 3 digit}`.
+5. Pengajuan yang sudah `disetujui` atau `ditolak` tidak bisa diubah lagi. Mahasiswa yang ditolak boleh mengajukan ulang sebagai baris baru.
 
-- **Master**: `faculties`, `study_programs`, `categories`, `settings`
-- **User**: `users`, `members`
-- **Koleksi**: `books` (judul), `book_items` (eksemplar fisik + barcode)
-- **Sirkulasi**: `loans`, `reservations`
-- **Denda**: `fines`, `fine_payments`
-- **Repositori**: `thesis_submissions`
-- **Bebas pustaka**: `clearance_requests`, `clearance_status_history`, `clearance_letters`
-- **Sistem**: `notifications`, `audit_logs`
-
-Logika yang sudah ditanam di DB:
-- Validasi pinjam: anggota aktif, batas pinjam, tidak ada denda, eksemplar tersedia
-- Status eksemplar sinkron otomatis saat pinjam/kembali/hilang
-- Denda terlambat/hilang dihitung otomatis saat status loan berubah
-- Pembayaran denda otomatis mengubah status ke `lunas`
-- Satu pengajuan bebas pustaka aktif per anggota (unique partial index)
-- `fn_clearance_eligibility()` dan `fn_issue_clearance_letter()`
-
-## 6. Endpoint API (draft)
+## 5. Struktur Folder
 
 ```
-POST   /auth/login
-GET    /me
-
-GET    /books?q=&category=&page=
-GET    /books/:id
-POST   /books                      [pustakawan]
-POST   /books/:id/items            [pustakawan]
-
-POST   /loans                      [pustakawan]  { member_code, item_barcode }
-POST   /loans/:id/return           [pustakawan]
-POST   /loans/:id/lost             [pustakawan]
-GET    /me/loans
-GET    /me/fines
-POST   /fines/:id/pay              [pustakawan]
-POST   /fines/:id/waive            [admin]
-
-POST   /thesis                     [mahasiswa]   upload
-PATCH  /thesis/:id/review          [pustakawan]
-
-GET    /clearance/eligibility      [mahasiswa]
-POST   /clearance                  [mahasiswa]   ajukan
-GET    /clearance/me
-GET    /clearance                  [pustakawan]  daftar antrian
-PATCH  /clearance/:id/verify       [pustakawan]  setuju/tolak
-POST   /clearance/:id/issue        [pustakawan]  panggil fn_issue_clearance_letter
-GET    /clearance/:id/letter.pdf
-
-GET    /public/verify/:token       tanpa login
+bebas-pustaka/
+├── config/
+│   └── database.php        # koneksi PDO
+├── src/
+│   └── BebasPustaka.php    # semua query modul (class model)
+├── public/
+│   ├── index.php           # daftar pengajuan (Read)
+│   ├── ajukan.php          # form pengajuan (Create)
+│   └── proses.php          # setujui / tolak (Update, khusus petugas)
+├── database/
+│   ├── scheme.sql
+│   └── seed.sql
+└── plan.md
 ```
 
-## 7. Halaman Frontend
+## 6. Halaman dan Alur
 
-**Mahasiswa**: Beranda, Katalog, Detail buku, Pinjaman saya, Denda saya, Unggah karya akhir, **Status Bebas Pustaka** (checklist 3 syarat + tombol ajukan + unduh surat)
-
-**Pustakawan**: Dashboard, Sirkulasi (scan), Kelola buku, Kelola denda, Review karya akhir, Antrian bebas pustaka
-
-**Admin**: Kelola user/anggota, Setting aturan, Audit log
-
-**Publik**: Cek keaslian surat
-
-## 8. Keamanan (wajib, bukan opsional)
-
-- Hash password dengan argon2/bcrypt. Jangan simpan plaintext.
-- Semua query pakai parameter (anti SQL injection).
-- Cek role di backend untuk setiap endpoint. Menyembunyikan tombol di frontend tidak cukup.
-- Validasi file upload: tipe PDF, ukuran maksimal, nama file di-generate ulang.
-- Token QR 24 byte random, bukan ID berurutan.
-- Catat aksi sensitif ke `audit_logs` (bebaskan denda, terbitkan/cabut surat, ubah setting).
-- Rate limit di login.
-- Data pribadi mahasiswa hanya bisa diakses oleh pemiliknya dan petugas.
-
-## 9. Roadmap
-
-| Fase | Isi | Estimasi |
+| Halaman | Aksi | Siapa |
 |---|---|---|
-| 0 | Setup repo, DB, migrasi `scheme.sql`, seed | 1–2 hari |
-| 1 | Auth + CRUD buku/eksemplar + katalog | 1 minggu |
-| 2 | Sirkulasi + denda | 1 minggu |
-| 3 | Karya akhir + bebas pustaka + PDF/QR | 1–1,5 minggu |
-| 4 | Dashboard, laporan, notifikasi | 1 minggu |
-| 5 | Testing, perbaikan, deploy | 1 minggu |
+| `index.php` | Tampil daftar, filter status | Mahasiswa (data sendiri), Petugas (semua) |
+| `ajukan.php` | Form → INSERT status `diajukan` | Mahasiswa |
+| `proses.php` | Isi tanggungan dan denda → setujui/tolak | Petugas |
 
-Estimasi untuk pengerjaan solo paruh waktu. Perkiraan ini bisa meleset kalau tabrakan dengan jadwal kuliah, jadi jangan dijadikan janji ke klien.
+Alur: Mahasiswa ajukan → status `diajukan` → petugas periksa dan isi tanggungan/denda → sistem set `disetujui` + nomor surat, atau `ditolak` → mahasiswa melihat hasil di `index.php`.
 
-## 10. Testing yang harus ada
+## 7. Kode Inti
 
-- Pinjam saat punya denda → harus ditolak
-- Pinjam melebihi `max_loans` → ditolak
-- Satu eksemplar dipinjam dua orang bersamaan → hanya satu berhasil (cek unique index)
-- Kembali telat 5 hari → denda = 5 × `fine_per_day`, tidak melebihi plafon
-- Pembayaran melebihi nominal denda → ditolak
-- Ajukan bebas pustaka dengan pinjaman aktif → ditolak
-- Terbitkan surat dua kali untuk pengajuan sama → gagal
-- Token QR salah → 404, bukan error server
+**config/database.php**
 
-## 11. Risiko & Keputusan Terbuka
-
-- **Aturan tiap kampus beda**: ada yang wajib unggah repositori, ada yang wajib survei, ada yang butuh surat bebas keuangan. Buat syarat bisa dikonfigurasi.
-- **Data awal**: anggota dan koleksi lama harus diimpor. Siapkan format CSV sejak awal.
-- **Integrasi SIAKAD**: kalau kampus punya, sinkron data mahasiswa lewat API/CSV. Kalau tidak ada, input manual.
-- **Tanda tangan surat**: tanda tangan digital/basah dan kebijakan kampus tentang keabsahannya harus ditanyakan ke pihak perpustakaan.
-
-## 12. Cara Mulai
-
-```bash
-createdb perpus
-psql -d perpus -f scheme.sql
+```php
+<?php
+$dsn = 'mysql:host=127.0.0.1;dbname=NAMA_DATABASE_KAMU;charset=utf8mb4';
+$pdo = new PDO($dsn, 'root', '', [
+    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    PDO::ATTR_EMULATE_PREPARES   => false,
+]);
 ```
 
-Lalu mulai dari Fase 1. Jangan loncat ke fitur bebas pustaka sebelum sirkulasi dan denda jalan, karena bebas pustaka bergantung penuh pada data dua modul itu.
+**src/BebasPustaka.php**
+
+```php
+<?php
+class BebasPustaka
+{
+    public function __construct(private PDO $pdo) {}
+
+    // READ: semua atau filter status
+    public function daftar(?string $status = null, ?int $mahasiswaId = null): array
+    {
+        $sql = "SELECT * FROM bebas_pustaka WHERE 1=1";
+        $params = [];
+        if ($status)      { $sql .= " AND status = ?";       $params[] = $status; }
+        if ($mahasiswaId) { $sql .= " AND mahasiswa_id = ?"; $params[] = $mahasiswaId; }
+        $sql .= " ORDER BY tanggal_pengajuan DESC, id DESC";
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    // CREATE: cegah pengajuan ganda yang masih diproses
+    public function ajukan(int $mahasiswaId): int
+    {
+        $cek = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM bebas_pustaka WHERE mahasiswa_id = ? AND status = 'diajukan'"
+        );
+        $cek->execute([$mahasiswaId]);
+        if ($cek->fetchColumn() > 0) {
+            throw new RuntimeException('Masih ada pengajuan yang diproses.');
+        }
+
+        $stmt = $this->pdo->prepare(
+            "INSERT INTO bebas_pustaka (mahasiswa_id, tanggal_pengajuan) VALUES (?, CURDATE())"
+        );
+        $stmt->execute([$mahasiswaId]);
+        return (int) $this->pdo->lastInsertId();
+    }
+
+    // UPDATE: petugas memproses pengajuan
+    public function proses(int $id, int $tanggungan, int $denda): string
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $row = $this->pdo->prepare(
+                "SELECT status FROM bebas_pustaka WHERE id = ? FOR UPDATE"
+            );
+            $row->execute([$id]);
+            $data = $row->fetch();
+
+            if (!$data || $data['status'] !== 'diajukan') {
+                throw new RuntimeException('Pengajuan tidak ditemukan atau sudah diproses.');
+            }
+
+            if ($tanggungan === 0 && $denda === 0) {
+                $status = 'disetujui';
+                $nomor  = sprintf('BP/PERPUS/%d/%03d', date('Y'), $id);
+            } else {
+                $status = 'ditolak';
+                $nomor  = null;
+            }
+
+            $upd = $this->pdo->prepare(
+                "UPDATE bebas_pustaka
+                 SET jumlah_tanggungan = ?, total_denda = ?, status = ?, nomor_surat = ?
+                 WHERE id = ?"
+            );
+            $upd->execute([$tanggungan, $denda, $status, $nomor, $id]);
+
+            $this->pdo->commit();
+            return $status;
+        } catch (Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+    }
+}
+```
+
+## 8. Keamanan
+
+- Semua query memakai **prepared statement**, tanpa konkatenasi input user.
+- Output ke HTML dibungkus `htmlspecialchars()` untuk mencegah XSS.
+- `proses.php` wajib cek role petugas dari session. Jangan percaya `mahasiswa_id` dari form: ambil dari session.
+- Validasi input: `tanggungan` dan `denda` harus integer >= 0.
+- Form POST diberi token CSRF.
+
+## 9. Tahapan Kerja
+
+| # | Tugas | Selesai jika |
+|---|---|---|
+| 1 | Jalankan `scheme.sql` + `seed.sql` di database | Tabel dan 5 baris tampil di HeidiSQL |
+| 2 | Buat `config/database.php` | Koneksi berhasil tanpa error |
+| 3 | Buat `BebasPustaka::daftar()` + `index.php` | Data dummy tampil di browser |
+| 4 | Tambah filter status | Filter mengubah hasil tabel |
+| 5 | Buat `ajukan()` + `ajukan.php` | Baris baru muncul, pengajuan ganda ditolak |
+| 6 | Buat `proses()` + `proses.php` | Setujui → ada nomor surat; ada tanggungan → ditolak |
+| 7 | Pasang cek role dan CSRF | Mahasiswa tidak bisa membuka `proses.php` |
+| 8 | Rapikan tampilan | Tabel terbaca, pesan sukses/gagal jelas |
+
+## 10. Checklist Pengujian
+
+- [ ] Daftar menampilkan 5 data dummy, urut tanggal terbaru.
+- [ ] Filter `disetujui` hanya menampilkan 2 baris.
+- [ ] Mahasiswa dengan pengajuan `diajukan` tidak bisa mengajukan lagi.
+- [ ] Proses dengan tanggungan 0 dan denda 0 → `disetujui` + nomor surat terisi.
+- [ ] Proses dengan tanggungan > 0 atau denda > 0 → `ditolak`, nomor surat kosong.
+- [ ] Memproses pengajuan yang sudah selesai ditolak dengan pesan error.
+- [ ] Input `<script>` di field apa pun tidak tereksekusi di halaman.
+
+## 11. Pengembangan Lanjutan
+
+- Hitung tanggungan dan denda otomatis dari tabel peminjaman (modul lain).
+- Cetak surat bebas pustaka sebagai PDF.
+- Riwayat dan laporan bulanan untuk perpustakaan.
