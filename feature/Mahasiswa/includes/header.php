@@ -12,7 +12,7 @@
     <div class="p-4 text-xl font-bold border-b border-slate-700">SIAKAD-KAMPUS</div>
     <nav class="flex-1 p-4 space-y-2">
       <a href="#" class="block px-4 py-2 rounded bg-slate-700 text-white">
-        Manajemen Wisuda</a>
+        Manajemen Mahasiswa</a>
       <!-- Link modul lain nantinya -->
     </nav>
   </div>
